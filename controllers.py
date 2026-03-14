@@ -72,7 +72,6 @@ class PurePursuitController:
         """
         # Adjust lookahead distance based on the current velocity
         self.lookahead_distance = self.base_lookahead_distance + car.velocity * self.velocity_factor
-        print(f"Lookahead Distance: {self.lookahead_distance}")
         
         min_distance = float('inf')
         target_point = None

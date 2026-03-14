@@ -3,9 +3,8 @@ import pandas as pd
 import matplotlib.pyplot as plt
 from matplotlib.animation import FuncAnimation
 from matplotlib.gridspec import GridSpec
-import time 
-from car_models import CarKinematicModel, CarDynamicModel
-from controllers import PIDController, PurePursuitController
+from car_models import CarKinematicModel
+from controllers import PIDController
 from mpc_controller import MPCController
 
 
@@ -27,7 +26,6 @@ def animate_simulation(car, path, pid, mpc_controller, dt=0.1, max_time=20.0, se
     fig = plt.figure(figsize=(18, 8))  # Adjust the figure size as needed
     gs = GridSpec(2, 3, height_ratios=[2, 1])  # 2 rows, 3 columns, with different height ratios
 
-    # fig, ax1 = plt.subplots(figsize=(10, 10))
     ax1 = fig.add_subplot(gs[0, :])
 
     path_points = path.to_numpy()
@@ -140,8 +138,7 @@ def animate_simulation(car, path, pid, mpc_controller, dt=0.1, max_time=20.0, se
 
 
     def update(frame):
-        global last_closest_idx  # Use the global variable to keep track of the previous closest index
-        start_time = time.time()
+        global last_closest_idx
 
         # Determine the search range based on the last closest index
         search_start = max(last_closest_idx - search_window, 0)
@@ -179,8 +176,7 @@ def animate_simulation(car, path, pid, mpc_controller, dt=0.1, max_time=20.0, se
 
         # PID controller for velocity
         throttle = pid.compute(target_velocity, car.velocity, dt)
-        steering_angle, predicted_positions = mpc_controller.get_lateral_control(car, dt, closest_idx) 
-        print(f"Throttle: {throttle}, Steering Angle: {steering_angle}")
+        steering_angle, predicted_positions = mpc_controller.get_lateral_control(car, dt, closest_idx)
         
         steering_angle_data.append(steering_angle)
         
@@ -229,12 +225,6 @@ def animate_simulation(car, path, pid, mpc_controller, dt=0.1, max_time=20.0, se
         # Update cross-track error plot
         cte_line.set_data(time_data, cte_data)
 
-        # Record end time
-        end_time = time.time()
-        
-        # Calculate and print computation time
-        computation_time = end_time - start_time
-        print(f"Computation Time for Frame {frame}: {computation_time*1000:.1f} milliseconds")
 
 
         # Check if data lists have reached the maximum limit
@@ -245,7 +235,6 @@ def animate_simulation(car, path, pid, mpc_controller, dt=0.1, max_time=20.0, se
             target_velocity_data.clear()
             steering_angle_data.clear()
             cte_data.clear()
-            print(f"Data lists cleared at frame {frame} to prevent overflow.")
 
         return car_path, car_position, predicted_line, orientation_quiver, predicted_orientation_quiver, velocity_line, target_velocity_line, steering_angle_line, cte_line, path_segment_line
 
@@ -265,8 +254,6 @@ def main():
     
     # Controllers
     pid = PIDController(kp=5.0, ki=0.1, kd=1.0)
-    pure_pursuit = PurePursuitController(base_lookahead_distance=5.0, velocity_factor=0.1)
-    # Create MPC controller instance
     mpc_controller = MPCController()
     n_pred = mpc_controller.N + 1
 

@@ -1,79 +1,80 @@
-# MPC for Lateral Control 
+# LPV-MPC for Lateral Control in Full-Scale Autonomous Racing
 
-Hi, this a lightweight python-based simulator that includes the planner and controller used in our paper. 
+This repository contains the code for the paper **"LPV-MPC for Lateral Control in Full-Scale Autonomous Racing"**, accepted at **IEEE International Conference on Robotics and Automation (ICRA) 2026**.
 
-## Project Dependencies and Instructions
+A lightweight Python-based simulator implementing the LPV-MPC lateral controller presented in the paper.
+
+[![Video](https://img.youtube.com/vi/HGja5UyIArY/0.jpg)](https://youtu.be/HGja5UyIArY)
+
+## Project Structure
+
+| File | Description |
+|---|---|
+| `2d_simulator.py` | Main simulation script with visualization |
+| `mpc.py` | LPV-MPC model formulation and acados OCP settings |
+| `mpc_controller.py` | MPC controller class (Frenet frame, track handling, solver interface) |
+| `controllers.py` | PID and Pure Pursuit baseline controllers |
+| `car_models.py` | Vehicle models (kinematic and dynamic bicycle models) |
+| `racelines/` | Reference raceline data |
 
 ## Dependencies
 
-- **Casadi**: Version 3.6.7
-- **acados**: [Installation guide](https://docs.acados.org/installation/)
+- Python 3.8+
+- [CasADi](https://web.casadi.org/) 3.6.7
+- [acados](https://docs.acados.org/installation/)
+- NumPy, SciPy, Matplotlib, Pandas
 
-## How to Run
+## Installation
 
-The main Python script to execute the simulation is `2d_simulator.py`. Below is a brief description of the project structure and functionality.
+### 1. Install Python dependencies
 
-### Project Structure
-
-- **`2d_simulator.py`**: The primary script for running the simulation.
-- **`car_models.py`**: Contains models used in the simulation. Currently, only the kinematic model is utilized by the simulator.
-- **`controllers.py`**: Contains the following controllers:
-  - **Pure Pursuit Controller**
-  - **PID Controller**
-- **`mpc_controller.py`**: Contains the class and functions for the MPC (Model Predictive Control) controller.
-- **`mpc.py`**: It has the main MPC model and acados settings.
-
-This structure provides a modular setup for simulation and controller management, with options to add more models and controllers as needed.
-
-
-![Short video description](./media/python_sim_lat_mpc.gif)
-
---- 
-
-
-## Install Casadi
-Ensure you have the specified version of Casadi:
 ```bash
-pip install casadi==3.6.7
+pip install -r requirements.txt
 ```
 
-## Install acados
-**Important:** Clone `acados` in your home directory because the `CMakeLists.txt` of the controller uses an absolute path `~/acados`.
+### 2. Install acados
 
-1. Clone the repository and update submodules:
-   ```bash
-   git clone https://github.com/acados/acados.git
-   cd acados
-   git submodule update --recursive --init
-   ```
+Clone `acados` in your home directory:
 
-2. Build `acados`:
-   ```bash
-   mkdir -p build
-   cd build
-   cmake -DACADOS_WITH_QPOASES=ON ..
-   # Add more optional arguments as needed, e.g.:
-   # -DACADOS_WITH_OSQP=OFF/ON
-   # -DACADOS_INSTALL_DIR=<path_to_acados_installation_folder>
-   make install -j4
-   ```
+```bash
+git clone https://github.com/acados/acados.git
+cd acados
+git submodule update --recursive --init
 
-## Update Your `.bashrc`
-Add the following lines to your `.bashrc` file:
+mkdir -p build && cd build
+cmake -DACADOS_WITH_QPOASES=ON ..
+make install -j4
+```
+
+Add to your `~/.bashrc`:
+
 ```bash
 export ACADOS_SOURCE_DIR=~/acados
 export LD_LIBRARY_PATH=$LD_LIBRARY_PATH:$ACADOS_SOURCE_DIR/lib
 export PYTHONPATH=$PYTHONPATH:$ACADOS_SOURCE_DIR/interfaces/acados_template
 ```
-After adding these, reload your `.bashrc`:
+
+Then run `source ~/.bashrc`.
+
+## How to Run
+
 ```bash
-source ~/.bashrc
+python 2d_simulator.py
 ```
 
-## Additional Dependency
-Install `future-fstrings`:
-```bash
-pip install future-fstrings
+## Citation
+
+If you find this work useful, please cite:
+
+```bibtex
+@inproceedings{jardali2026lpvmpc,
+  title     = {LPV-MPC for Lateral Control in Full-Scale Autonomous Racing},
+  author    = {Jardali, Hassan and others},
+  booktitle = {IEEE International Conference on Robotics and Automation (ICRA)},
+  year      = {2026}
+}
 ```
 
+## License
 
+This project is provided for academic and research purposes.

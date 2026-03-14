@@ -1,5 +1,4 @@
 import numpy as np
-import scipy.linalg
 from acados_template import AcadosOcp, AcadosOcpSolver, AcadosModel
 from casadi import MX, vertcat, sin, atan2
 from types import SimpleNamespace
@@ -11,8 +10,7 @@ mpc_params_dict = {
     "s0": 0.0,  # Initial lateral deviation [m]
     "kapparef": 0.0,  # Initial curvature [1/m]
     "vref": 10.0,  # Initial speed [m/s]
-    "Q" : [2.5, 1.5, 2.0, 4.0, 2.8],  # State weights - [n, ndot, psi, psidot, delta] 
-    # "Q": [4.0, 0.0, 0.0, 0.0, 0.0],  # State weights - [n, ndot, psi, psidot, delta]
+    "Q" : [2.5, 1.5, 2.0, 4.0, 2.8],  # State weights - [n, ndot, psi, psidot, delta]
     "Q_beta": [1.0],
     "R" : [7.5],  # Weight for control input [delta]
     "Qe" : [2.5, 1.5, 2.0, 4.0, 2.8],  # Terminal cost weights - For now, same as Q 
@@ -126,24 +124,19 @@ def LateralDynamicLinearTire(car_params_dict, constraints_dict, x_0):
     psi_dot_des = v*kappa
     xdot_expr = A_aug@x + B_aug*delta_dot + C_aug*psi_dot_des
 
-    n_dot = ndot
-    ndot_dot_expr = xdot_expr[1]
+    g = 9.81
+    ndot_dot_expr = xdot_expr[1] + g * sin(phi)
     psidot_dot_expr = xdot_expr[3]
 
-    # Gravity
-    g = 9.81
-
-    ndot_dot_expr = xdot_expr[1] + g * sin(phi)  # Lateral acceleration due to banking
-
     f_expl = vertcat(
-        n_dot,
+        ndot,
         ndot_dot_expr,
         psidot,
         psidot_dot_expr,
         delta_dot
     )
 
-    xdot = MX.sym("xdot",5,1)
+    xdot = MX.sym("xdot", 5, 1)
 
     model = SimpleNamespace()
     model.f_impl_expr = xdot - f_expl
@@ -175,7 +168,6 @@ def LateralDynamicLinearTire(car_params_dict, constraints_dict, x_0):
     return model, constraint
 
 
-# def acados_settings(mpc_params_dict, car_params_dict, constraints_dict, x_0):
 def acados_settings():
 
     # Create render arguments
@@ -197,48 +189,39 @@ def acados_settings():
     ocp.model = model_ac
 
     # Define constraint
-    ocp.model.con_h_expr = constraint.expr  # Corrected attribute
+    ocp.model.con_h_expr = constraint.expr
 
     # Dimensions
     nx = model.x.size1()
     nu = model.u.size1()
     ny = nx + nu
-    ny_e = nx
 
-    nh = constraint.expr.size1()  # Update nh based on new constraints
-    nsh = nh  # Number of soft constraints (if using soft constraints)
+    nh = constraint.expr.size1()
+    nsh = nh
     ns = nsh
 
     # Discretization
-    ocp.solver_options.N_horizon = mpc_params_dict["N"] # Number of control intervals
+    ocp.solver_options.N_horizon = mpc_params_dict["N"]
 
-    # Set cost
-
-    # Introduce Q and R as additional parameters:
+    # Cost parameters
     Q_param = MX.sym("Q_param", nx, 1)
     R_param = MX.sym("R_param", nu, 1)
     Q_beta_param = MX.sym("Q_beta_param", 1, 1)
 
-    # Accessing parameters individually instead of unpacking
     v = ocp.model.p[0]
     kappa = ocp.model.p[1]
     phi = ocp.model.p[2]
     C_af_param = ocp.model.p[3]
     C_ar_param = ocp.model.p[4]
 
-    # Include additional parameters for Q and R if necessary
     p_full = vertcat(v, kappa, phi, C_af_param, C_ar_param, Q_param, R_param, Q_beta_param)
     ocp.model.p = p_full
 
     ocp.cost.cost_type = mpc_params_dict["cost_type"]
     ocp.cost.cost_type_e = mpc_params_dict["cost_type_e"]
 
-    W = np.diag(mpc_params_dict["Q"] + mpc_params_dict["R"] + mpc_params_dict["Q_beta"])  # Size (ny, ny)
-    W_e = np.diag(mpc_params_dict["Qe"])  # Terminal cost weights (ny_e, ny_e)
-    ocp.cost.W = W  # Weight matrix for intermediate stage
-    # ocp.cost.W_e = W_e  # Weight matrix for terminal stage
-
-    unscale = mpc_params_dict["N"] / mpc_params_dict["Tf"]
+    W = np.diag(mpc_params_dict["Q"] + mpc_params_dict["R"] + mpc_params_dict["Q_beta"])
+    ocp.cost.W = W
 
 
     x_ref = MX.sym("x_ref", nx, 1)
@@ -246,34 +229,19 @@ def acados_settings():
 
     ocp.model.p = vertcat(ocp.model.p, x_ref, u_ref)
 
-    # NEW COST FUNCTION
-
     residual_list = []
     for i in range(nx):
         residual_list.append( (model.x[i] - x_ref[i]) * MX.sqrt(Q_param[i]) )
     for j in range(nu):
         residual_list.append( (model.u[j] - u_ref[j]) * MX.sqrt(R_param[j]) )
 
-    # 1) Define side slip angle
-    beta = atan2(model.x[1], v)  # ndot / v
+    beta = atan2(model.x[1], v)
     residual_list.append(beta**2 * Q_beta_param[0])
 
     cost_y_expr = vertcat(*residual_list)
-
-    # Terminal cost residual:
-    residual_list_e = []
-    for i in range(nx):
-        residual_list_e.append( (model.x[i] - x_ref[i]) * MX.sqrt(Q_param[i]) )
-    cost_y_expr_e = vertcat(*residual_list_e)
-
     ocp.model.cost_y_expr = cost_y_expr
-    # ocp.model.cost_y_expr_e = cost_y_expr_e
 
-    # end of new cost function
-
-    # Dimensions for yref
-    ocp.cost.yref = np.zeros(ny+1)
-    # ocp.cost.yref_e = np.zeros(ny_e)
+    ocp.cost.yref = np.zeros(ny + 1)
 
     ocp.cost.zl = mpc_params_dict["z_low"] * np.ones((ns,))
     ocp.cost.zu = mpc_params_dict["z_up"] * np.ones((ns,))
@@ -281,28 +249,13 @@ def acados_settings():
     ocp.cost.Zu = mpc_params_dict["Z_up"] * np.ones((ns,))
 
 
-    # Setting constraints
-    # From the statesm only steering angle is constrained
-
     ocp.constraints.lbu = np.array([model.delta_dot_min])
     ocp.constraints.ubu = np.array([model.delta_dot_max])
 
     ocp.constraints.idxbu = np.array([0])
 
-    ocp.constraints.lh = np.array([
-        # constraint.n_min,
-        # constraint.psi_min,
-        # constraint.ndot_min,
-        # constraint.psidot_min,
-        constraint.delta_min
-    ])
-    ocp.constraints.uh = np.array([
-        # constraint.n_max,
-        # constraint.psi_max,
-        # constraint.ndot_max,
-        # constraint.psidot_max,
-        constraint.delta_max
-    ])
+    ocp.constraints.lh = np.array([constraint.delta_min])
+    ocp.constraints.uh = np.array([constraint.delta_max])
 
 
     ocp.constraints.lsh = np.zeros(nsh)
@@ -312,10 +265,7 @@ def acados_settings():
     # Set initial condition
     ocp.constraints.x0 = model.x0
 
-    # Set up solver
-    # ocp.dims.np = model.p.size1()
-    
-    # Set QP solver and integration
+    # Solver options
     ocp.solver_options.tf = mpc_params_dict["Tf"]
     ocp.solver_options.qp_solver =  mpc_params_dict["qp_solver"]
     ocp.solver_options.nlp_solver_type =  mpc_params_dict["nlp_solver_type"]
@@ -325,28 +275,23 @@ def acados_settings():
     ocp.solver_options.sim_method_num_steps =  mpc_params_dict["sim_method_num_steps"]
     ocp.solver_options.nlp_solver_max_iter =  mpc_params_dict["nlp_solver_max_iter"]
     ocp.solver_options.tol =  mpc_params_dict["tol"]
-    # ocp.solver_options.qp_tol =  mpc_params_dict["tol"] / 10
 
-
-    # Set initial parameter values (placeholders; will be updated during simulation)
-    initial_v =  mpc_params_dict["vref"]  # Initial vehicle speed [m/s]
-    initial_kappa = mpc_params_dict["kapparef"]  # Initial curvature [1/m]
+    initial_v = mpc_params_dict["vref"]
+    initial_kappa = mpc_params_dict["kapparef"]
     C_af_init = car_params_dict["C_af"]
     C_ar_init = car_params_dict["C_ar"]
 
     Q = mpc_params_dict["Q"]
     R = mpc_params_dict["R"]
-    Q_beta = mpc_params_dict["Q_beta"]#
-
+    Q_beta = mpc_params_dict["Q_beta"]
 
     x_ref_0 = x_0
     u_ref_0 = u_0
 
-    # Combine all parameters into a single 1D array
     ocp.parameter_values = np.hstack([
         initial_v,
         initial_kappa,
-        0, # phi
+        0,
         C_af_init,
         C_ar_init,
         Q,
@@ -354,12 +299,9 @@ def acados_settings():
         Q_beta,
         x_ref_0,
         u_ref_0
-    ])    
+    ])
 
     # Create solver
     acados_solver = AcadosOcpSolver(ocp, json_file="acados_ocp.json")
 
     return constraint, model, acados_solver
-
-
-# constraint, model, acados_solver = acados_settings(mpc_params_dict, car_params_dict, constraints_dict, x_0)
