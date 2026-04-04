@@ -4,7 +4,13 @@ This repository contains the code for the paper **"LPV-MPC for Lateral Control i
 
 A lightweight Python-based simulator implementing the LPV-MPC lateral controller presented in the paper.
 
-[![Video](https://img.youtube.com/vi/HGja5UyIArY/0.jpg)](https://youtu.be/HGja5UyIArY)
+**Python simulator**
+
+![Lateral MPC simulation in Python](media/python_sim_lat_mpc.gif)
+
+**Full-scale vehicle** (click for video)
+
+[![Full-scale autonomous racing video](https://img.youtube.com/vi/HGja5UyIArY/0.jpg)](https://youtu.be/HGja5UyIArY)
 
 ## Project Structure
 
