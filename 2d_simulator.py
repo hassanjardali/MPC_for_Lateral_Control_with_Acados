@@ -11,7 +11,6 @@ from mpc_controller import MPCController
 # Initialization
 last_closest_idx = 0
 max_data_length = 500 
-target_velocity = 75 # Target velocity in m/s
 
 # Function to read the raceline from CSV
 def load_raceline(file_path):
@@ -20,50 +19,51 @@ def load_raceline(file_path):
     """
     return pd.read_csv(file_path)
 
-def animate_simulation(car, path, pid, mpc_controller, dt=0.1, max_time=20.0, search_window=10, num_points = 100, N_pred=45):
+def animate_simulation(car, path, pid, mpc_controller, dt=0.01, max_time=200.0, search_window=10, num_points = 100, N_pred=45, plots_only_complete_lap=False):
     
-    # Create a figure with GridSpec for the layout
-    fig = plt.figure(figsize=(18, 8))  # Adjust the figure size as needed
-    gs = GridSpec(2, 3, height_ratios=[2, 1])  # 2 rows, 3 columns, with different height ratios
-
-    ax1 = fig.add_subplot(gs[0, :])
-
     path_points = path.to_numpy()
+    has_raceline_speed = path_points.shape[1] > 2
+    if plots_only_complete_lap:
+        fig, (ax2, ax3, ax4) = plt.subplots(1, 3, figsize=(18, 4))
+    else:
+        # Create a figure with GridSpec for the layout
+        fig = plt.figure(figsize=(18, 8))  # Adjust the figure size as needed
+        gs = GridSpec(2, 3, height_ratios=[2, 1])  # 2 rows, 3 columns, with different height ratios
+        ax1 = fig.add_subplot(gs[0, :])
 
-    # Plot raceline on the main subplot
-    ax1.plot(path_points[:, 0], path_points[:, 1], 'r--', label='Raceline')
-    car_path, = ax1.plot([], [], 'b-', label='Car Path')
-    car_position, = ax1.plot([], [], 'bo', label='Car Position')
-    orientation_quiver = ax1.quiver(car.x, car.y, np.cos(car.yaw), np.sin(car.yaw), scale=50, color='blue')
-    # Initialize predicted orientation quiver with zeros
-    x_pred_initial = np.zeros(N_pred)
-    y_pred_initial = np.zeros(N_pred)
-    u_pred_initial = np.zeros(N_pred)
-    v_pred_initial = np.zeros(N_pred)
-    predicted_orientation_quiver = ax1.quiver(
-        x_pred_initial, y_pred_initial, u_pred_initial, v_pred_initial,
-        scale=80, color='cyan', label='Predicted Orientation'
-    )
-    # Add a plot for predicted positions
-    predicted_line, = ax1.plot([], [], 'c-', label='Predicted Path')
+        # Plot raceline on the main subplot
+        ax1.plot(path_points[:, 0], path_points[:, 1], 'r--', label='Raceline')
+        car_path, = ax1.plot([], [], 'b-', label='Car Path')
+        car_position, = ax1.plot([], [], 'bo', label='Car Position')
+        orientation_quiver = ax1.quiver(car.x, car.y, np.cos(car.yaw), np.sin(car.yaw), scale=50, color='blue')
+        # Initialize predicted orientation quiver with zeros
+        x_pred_initial = np.zeros(N_pred)
+        y_pred_initial = np.zeros(N_pred)
+        u_pred_initial = np.zeros(N_pred)
+        v_pred_initial = np.zeros(N_pred)
+        predicted_orientation_quiver = ax1.quiver(
+            x_pred_initial, y_pred_initial, u_pred_initial, v_pred_initial,
+            scale=80, color='cyan', label='Predicted Orientation'
+        )
+        # Add a plot for predicted positions
+        predicted_line, = ax1.plot([], [], 'c-', label='Predicted Path')
 
+        # Plot for the path segment
+        path_segment_line, = ax1.plot([], [], 'go-', label='Path Segment')  # 'go-' for green circles with lines
 
-    # Plot for the path segment
-    path_segment_line, = ax1.plot([], [], 'go-', label='Path Segment')  # 'go-' for green circles with lines
+        # Set axis limits and labels for raceline plot
+        ax1.set_xlim(min(path_points[:, 0]) - 10, max(path_points[:, 0]) + 10)
+        ax1.set_ylim(min(path_points[:, 1]) - 10, max(path_points[:, 1]) + 10)
+        ax1.set_xlabel("X")
+        ax1.set_ylabel("Y")
+        ax1.legend()
+        ax1.set_title("Real-Time Car Simulation with lateral MPC and PID Controllers")
+        ax1.axis('equal')
 
-    # Set axis limits and labels for raceline plot
-    ax1.set_xlim(min(path_points[:, 0]) - 10, max(path_points[:, 0]) + 10)
-    ax1.set_ylim(min(path_points[:, 1]) - 10, max(path_points[:, 1]) + 10)
-    ax1.set_xlabel("X")
-    ax1.set_ylabel("Y")
-    ax1.legend()
-    ax1.set_title("Real-Time Car Simulation with lateral MPC and PID Controllers")
-    ax1.axis('equal')
-
-    # Lower row for velocity, steering angle, and cross-track error (side-by-side plots)
-    ax2 = fig.add_subplot(gs[1, 0])  # First column for velocity
-    ax3 = fig.add_subplot(gs[1, 1])  # Second column for steering angle
-    ax4 = fig.add_subplot(gs[1, 2])  # Third column for cross-track error
+        # Lower row for velocity, steering angle, and cross-track error (side-by-side plots)
+        ax2 = fig.add_subplot(gs[1, 0])  # First column for velocity
+        ax3 = fig.add_subplot(gs[1, 1])  # Second column for steering angle
+        ax4 = fig.add_subplot(gs[1, 2])  # Third column for cross-track error
 
     # Data lists for velocity, steering angle, and cross-track error (CTE)
     time_data = []
@@ -137,9 +137,8 @@ def animate_simulation(car, path, pid, mpc_controller, dt=0.1, max_time=20.0, se
 
 
 
-    def update(frame):
+    def compute_closest_idx():
         global last_closest_idx
-
         # Determine the search range based on the last closest index
         search_start = max(last_closest_idx - search_window, 0)
         search_end = min(last_closest_idx + search_window, len(path_points))
@@ -150,11 +149,12 @@ def animate_simulation(car, path, pid, mpc_controller, dt=0.1, max_time=20.0, se
 
         if min(distances) > 10:
             closest_idx = np.argmin(np.linalg.norm(path_points[:, :2] - np.array([car.x, car.y]), axis=1))
-
-
         # Update last closest index for the next frame
         last_closest_idx = closest_idx
+        return closest_idx
 
+    def step_once(frame):
+        closest_idx = compute_closest_idx()
         # Extract a subset of path points to send to the controller
         # Wrap the start and end indices for a closed-loop path
         total_points = len(path_points)
@@ -168,13 +168,18 @@ def animate_simulation(car, path, pid, mpc_controller, dt=0.1, max_time=20.0, se
             path_segment = path_points[start_idx:end_idx]
 
         # Update the path segment line plot
-        path_segment_line.set_data(path_segment[:, 0], path_segment[:, 1])
+        if not plots_only_complete_lap:
+            path_segment_line.set_data(path_segment[:, 0], path_segment[:, 1])
 
         # Compute cross-track error (CTE)
         cte = compute_cte(car, path_points, closest_idx)
         cte_data.append(cte)
 
-        # PID controller for velocity
+        # PID controller for velocity (from raceline desired speed)
+        if has_raceline_speed:
+            target_velocity = path_points[closest_idx, 2]
+        else:
+            target_velocity = car.velocity
         throttle = pid.compute(target_velocity, car.velocity, dt)
         steering_angle, predicted_positions = mpc_controller.get_lateral_control(car, dt, closest_idx)
         
@@ -188,9 +193,10 @@ def animate_simulation(car, path, pid, mpc_controller, dt=0.1, max_time=20.0, se
         history.append((car.x, car.y))
 
         # Update car path and position on the plot
-        car_path.set_data([p[0] for p in history], [p[1] for p in history])
-        car_position.set_data([car.x], [car.y])
-        predicted_line.set_data(predicted_positions[:, 0], predicted_positions[:, 1])
+        if not plots_only_complete_lap:
+            car_path.set_data([p[0] for p in history], [p[1] for p in history])
+            car_position.set_data([car.x], [car.y])
+            predicted_line.set_data(predicted_positions[:, 0], predicted_positions[:, 1])
 
         # Extract predicted positions and yaw angles
         x_pred = predicted_positions[:, 0]
@@ -202,12 +208,13 @@ def animate_simulation(car, path, pid, mpc_controller, dt=0.1, max_time=20.0, se
         v_pred = np.sin(yaw_pred)
 
         # Update predicted orientation quiver
-        predicted_orientation_quiver.set_offsets(np.c_[x_pred, y_pred])
-        predicted_orientation_quiver.set_UVC(u_pred, v_pred) 
+        if not plots_only_complete_lap:
+            predicted_orientation_quiver.set_offsets(np.c_[x_pred, y_pred])
+            predicted_orientation_quiver.set_UVC(u_pred, v_pred) 
 
-        # Update car orientation arrow
-        orientation_quiver.set_offsets(np.array([[car.x, car.y]]))
-        orientation_quiver.set_UVC(np.cos(car.yaw), np.sin(car.yaw))
+            # Update car orientation arrow
+            orientation_quiver.set_offsets(np.array([[car.x, car.y]]))
+            orientation_quiver.set_UVC(np.cos(car.yaw), np.sin(car.yaw))
         
         
         # Update time data
@@ -228,7 +235,7 @@ def animate_simulation(car, path, pid, mpc_controller, dt=0.1, max_time=20.0, se
 
 
         # Check if data lists have reached the maximum limit
-        if len(time_data) > max_data_length:
+        if (not plots_only_complete_lap) and len(time_data) > max_data_length:
             # Clear all data lists
             time_data.clear()
             current_velocity_data.clear()
@@ -236,9 +243,34 @@ def animate_simulation(car, path, pid, mpc_controller, dt=0.1, max_time=20.0, se
             steering_angle_data.clear()
             cte_data.clear()
 
+        if plots_only_complete_lap:
+            return closest_idx
         return car_path, car_position, predicted_line, orientation_quiver, predicted_orientation_quiver, velocity_line, target_velocity_line, steering_angle_line, cte_line, path_segment_line
 
-    ani = FuncAnimation(fig, update, frames=int(max_time / dt), interval=dt * 1000, blit=True)
+    def update(frame):
+        return step_once(frame)
+
+    if plots_only_complete_lap:
+        max_frames = max(int(max_time / dt), len(path_points) * 5)
+        start_idx = compute_closest_idx()
+        prev_idx = start_idx
+        wrapped_once = False
+        min_frames_before_wrap_check = max(50, len(path_points) // 4)
+        for frame in range(max_frames):
+            closest_idx = step_once(frame)
+            if frame > min_frames_before_wrap_check and prev_idx > (len(path_points) * 0.9) and closest_idx < (len(path_points) * 0.1):
+                wrapped_once = True
+            prev_idx = closest_idx
+            if wrapped_once and abs(closest_idx - start_idx) <= search_window:
+                break
+        if time_data:
+            total_time = time_data[-1]
+            ax2.set_xlim(0, total_time)
+            ax3.set_xlim(0, total_time)
+            ax4.set_xlim(0, total_time)
+    else:
+        interval_ms = max(1, int(dt * 1000))
+        ani = FuncAnimation(fig, update, frames=int(max_time / dt), interval=interval_ms, blit=True)
     plt.tight_layout()
     plt.show()
 
@@ -247,18 +279,18 @@ def animate_simulation(car, path, pid, mpc_controller, dt=0.1, max_time=20.0, se
 # Main Function to run the simulation
 def main():
     # Load raceline
-    raceline = load_raceline('./racelines/raceline_KS.csv')
+    raceline = load_raceline('./racelines/raceline_PP.csv')
 
     # Initial car state
     kinematic_car = CarKinematicModel(x=-69.0, y=35.0, yaw=-2.2, velocity=0.0)
     
     # Controllers
-    pid = PIDController(kp=5.0, ki=0.1, kd=1.0)
+    pid = PIDController(kp=15.0, ki=0.1, kd=1.5)
     mpc_controller = MPCController()
     n_pred = mpc_controller.N + 1
 
     # Run simulation
-    animate_simulation(kinematic_car, raceline, pid, mpc_controller, dt=0.02, N_pred=n_pred)
+    animate_simulation(kinematic_car, raceline, pid, mpc_controller, dt=0.01, N_pred=n_pred)
 
 
 # Run the main function

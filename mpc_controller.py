@@ -8,7 +8,7 @@ from casadi import interpolant
 
 class MPCController:
     def __init__(self):
-        track_file = "./racelines/raceline_KS.csv"
+        track_file = "./racelines/raceline_PP.csv"
         self.s0, self.kapparef, self.x_ref, self.y_ref, self.v_ref = self.getTrack(track_file)
         self.pathlength = self.s0[-1]
         
@@ -57,6 +57,7 @@ class MPCController:
         self.throttle_kp = 1.0
 
         self.dt = self.Tf / self.N  # Time step for each prediction
+        self.kappa_prev = 0.0
 
     
     def getTrack(self, track_file):
@@ -89,16 +90,17 @@ class MPCController:
         return s0, kapparef, x, y, data.iloc[:, 2].to_numpy()
 
     def compute_curvature(self, x1, y1, x2, y2, x3, y3):
-        # Calculate the curvature given three points
-        a = np.hypot(x1 - x2, y1 - y2)
-        b = np.hypot(x2 - x3, y2 - y3)
-        c = np.hypot(x3 - x1, y3 - y1)
-        s = (a + b + c) / 2
-        area = np.sqrt(s * (s - a) * (s - b) * (s - c))
-        if area == 0:
-            return 0
-        curvature = 4 * area / (a * b * c)
-        return curvature
+        dx12 = x2 - x1
+        dy12 = y2 - y1
+        dx23 = x3 - x2
+        dy23 = y3 - y2
+        dx13 = x3 - x1
+        dy13 = y3 - y1
+
+        numerator = 2.0 * (dx12 * dy23 - dy12 * dx23)
+        denominator = np.hypot(dx12, dy12) * np.hypot(dx23, dy23) * np.hypot(dx13, dy13)
+
+        return numerator / denominator if denominator > 1e-9 else 0.0
     
     def cartesian_to_frenet(self, car, closest_idx):
         x = car.x
@@ -182,50 +184,75 @@ class MPCController:
         delta = self.current_delta
         v_car = car.velocity
 
-        ndot = 0.0
-        psidot = 0.0
+        local_vy = getattr(car, "vy", 0.0)
+        ndot = v_car * np.sin(psi) + local_vy * np.cos(psi)
+        omega_yaw = getattr(car, "omega_yaw", getattr(car, "yaw_rate", 0.0))
+        psidot = omega_yaw - self.kappa_prev * v_car
         x0 = np.array([n, ndot, psi, psidot, delta])
         self.acados_solver.set(0, "lbx", x0)
         self.acados_solver.set(0, "ubx", x0)
 
         N = self.N
-        dt_horizon = dt
+        dt_horizon = self.dt
+        planner_delay = 0.005
         s_pred = np.zeros(N+1)
         v_pred = np.zeros(N+1)
         kappa_pred = np.zeros(N+1)
-        s_pred[0] = s
-        v_pred[0] = max(v_car, 10)
+        s_pred[0] = s + planner_delay * v_car
+
+        velocity_error = self.v_ref[closest_idx] - v_car if 0 <= closest_idx < len(self.v_ref) else 0.0
+        v_pred[0] = max(v_car, 6.7)
 
         for j in range(N):
             s_pred[j+1] = s_pred[j] + v_pred[j] * dt_horizon
             s_pred[j+1] = np.mod(s_pred[j+1], self.pathlength)
 
             kappa_pred[j] = self.kapparef_s(s_pred[j]).full().flatten()[0]
-            v_pred[j+1] = v_pred[j]
+            idx = int(np.searchsorted(self.s0, s_pred[j], side="left"))
+            if idx < len(self.v_ref):
+                v_ref = self.v_ref[idx] - velocity_error
+                v_pred[j+1] = max(v_ref, 6.7)
+            else:
+                v_pred[j+1] = v_pred[j]
 
             C_af = mpc.car_params_dict['C_af']
             C_ar = mpc.car_params_dict['C_ar']
             Q = mpc.mpc_params_dict['Q']
             Q_beta = mpc.mpc_params_dict['Q_beta']
             R = mpc.mpc_params_dict['R']
+            banking_angle = getattr(car, "roll", 0.0) * 1.0
 
             p = np.array([
-                v_pred[j], kappa_pred[j], 0.0,
+                v_pred[j], kappa_pred[j], banking_angle,
                 C_af, C_ar,
                 *Q, *Q_beta, *R,
-                *[0.0] * 4, delta, 0.0
+                *[0.0] * 4, np.arctan(mpc.car_params_dict["L"] * kappa_pred[j]), 0.0
             ])
             self.acados_solver.set(j, "p", p)
+            delta_feedforward = np.arctan(mpc.car_params_dict["L"] * kappa_pred[j])
 
-            yref = np.array([0, 0, 0, 0, delta, 0.0, 0.0])
+            yref = np.array([0, 0, 0, 0, delta_feedforward, 0.0, 0.0])
             self.acados_solver.set(j, "yref", yref)
+
+        kappa_pred[N] = self.kapparef_s(s_pred[N]).full().flatten()[0]
+        p_N = np.array([
+            v_pred[N], kappa_pred[N], banking_angle,
+            C_af, C_ar,
+            *Q, *Q_beta, *R,
+            *[0.0] * 4, np.arctan(mpc.car_params_dict["L"] * kappa_pred[N]), 0.0
+        ])
+        self.acados_solver.set(N, "p", p_N)
+        yref_N = np.array([0, 0, 0, 0, np.arctan(mpc.car_params_dict["L"] * kappa_pred[N])])
+        self.acados_solver.set(N, "yref", yref_N)
 
         # Solve OCP
         status = self.acados_solver.solve()
         if status != 0:
             print(f"acados returned status {status}.")
 
-        delta_opt = delta + (self.acados_solver.get(0, "u")[0]) * self.dt
+        x1_sol = self.acados_solver.get(1, "x")
+        delta_opt = float(np.asarray(x1_sol).flat[4])  # x[0] fixed to IC; delta after 1st stage is x[1][4]
+        # delta_opt = delta + float(self.acados_solver.get(0, "u")[0]) * self.dt
         self.current_delta = delta_opt
         steering_angle = delta_opt
         predicted_states = []
@@ -236,6 +263,7 @@ class MPCController:
         predicted_states = np.array(predicted_states)
         n_pred = predicted_states[:, 0]
         psi_pred = predicted_states[:, 2]
+        self.kappa_prev = kappa_pred[1] if N >= 1 else kappa_pred[0]
 
         x_pred, y_pred, yaw_pred = self.frenet_to_cartesian(s_pred, n_pred, psi_pred, car)
         predicted_poses = np.vstack((x_pred, y_pred, yaw_pred)).T
