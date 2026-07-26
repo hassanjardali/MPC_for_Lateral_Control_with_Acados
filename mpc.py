@@ -29,10 +29,12 @@ mpc_params_dict = {
     "s0": 0.0,  # Initial lateral deviation [m]
     "kapparef": 0.0,  # Initial curvature [1/m]
     "vref": 10.0,  # Initial speed [m/s]
-    "Q" : [40, 1.0, 1.5, 2.0, 2.0],  # State weights - [n, ndot, psi, psidot, delta] 
+    "Q" : [0.05, 1.0, 0.1, 2.0, 2.0],  # State weights - [n, ndot, psi, psidot, delta] 
+    # "Q" : [40, 1.0, 1.5, 2.0, 2.0],  # State weights - [n, ndot, psi, psidot, delta] 
     "Q_beta": [1.0],
     "R" : [10.1],  # Weight for control input [delta]
-    "Qe" : [5.0, 8.0, 0.0, 1.0, 100.0],  # Terminal cost weights - For now, same as Q 
+    # "Qe" : [5.0, 8.0, 0.0, 1.0, 100.0],  # Terminal cost weights - For now, same as Q 
+    "Qe" : [0.05, 1.0, 0.1, 2.0, 2.0],  # Terminal cost weights - For now, same as Q 
     "unscale" : 20.0,  # Scaling factor for the cost function - For now set to N/Tf
     "cost_type" : "NONLINEAR_LS",  # Cost function type
     "cost_type_e" : "NONLINEAR_LS",  # Terminal cost function type
@@ -56,8 +58,8 @@ car_params_dict = {
     # "m": 810.11,        # Vehicle mass [kg] Sim
     # "C_af": 87087.5,    # Front cornering stiffness [N/rad]
     # "C_ar": 112792.5,   # Rear cornering stiffness [N/rad]
-    "C_ar": 278000, #313570.00,    # Front cornering stiffness [N/rad]
-    "C_af": 178570, #190357.00,   # Rear cornering stiffness [N/rad]
+    "C_ar": 145000, #278000, #313570.00,    # Front cornering stiffness [N/rad]
+    "C_af": 90000, #178570, #190357.00,   # Rear cornering stiffness [N/rad]
     "l_f": 1.6785,      # Distance from CG to front axle [m]
     "l_r": 1.2933,      # Distance from CG to rear axle [m]
     "I_z": 1200,         # Moment of inertia about z-axis [kg*m^2] Real

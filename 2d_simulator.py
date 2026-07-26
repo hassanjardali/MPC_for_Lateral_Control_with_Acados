@@ -19,7 +19,7 @@ def load_raceline(file_path):
     """
     return pd.read_csv(file_path)
 
-def animate_simulation(car, path, pid, mpc_controller, dt=0.01, max_time=200.0, search_window=10, num_points = 100, N_pred=45, plots_only_complete_lap=False):
+def animate_simulation(car, path, pid, mpc_controller, dt=0.01, max_time=200.0, search_window=10, num_points = 100, N_pred=45, plots_only_complete_lap=False, render_steps=5):
     
     path_points = path.to_numpy()
     has_raceline_speed = path_points.shape[1] > 2
@@ -247,8 +247,15 @@ def animate_simulation(car, path, pid, mpc_controller, dt=0.01, max_time=200.0, 
             return closest_idx
         return car_path, car_position, predicted_line, orientation_quiver, predicted_orientation_quiver, velocity_line, target_velocity_line, steering_angle_line, cte_line, path_segment_line
 
-    def update(frame):
-        return step_once(frame)
+    sim_frame = 0
+
+    def update(_):
+        nonlocal sim_frame
+        artists = None
+        for _ in range(max(1, int(render_steps))):
+            artists = step_once(sim_frame)
+            sim_frame += 1
+        return artists
 
     if plots_only_complete_lap:
         max_frames = max(int(max_time / dt), len(path_points) * 5)
@@ -269,8 +276,9 @@ def animate_simulation(car, path, pid, mpc_controller, dt=0.01, max_time=200.0, 
             ax3.set_xlim(0, total_time)
             ax4.set_xlim(0, total_time)
     else:
-        interval_ms = max(1, int(dt * 1000))
-        ani = FuncAnimation(fig, update, frames=int(max_time / dt), interval=interval_ms, blit=True)
+        interval_ms = 1
+        total_render_frames = int(max_time / dt / max(1, int(render_steps)))
+        ani = FuncAnimation(fig, update, frames=total_render_frames, interval=interval_ms, blit=True)
     plt.tight_layout()
     plt.show()
 
@@ -280,17 +288,35 @@ def animate_simulation(car, path, pid, mpc_controller, dt=0.01, max_time=200.0, 
 def main():
     # Load raceline
     raceline = load_raceline('./racelines/raceline_PP.csv')
+    raceline_points = raceline.to_numpy()
 
-    # Initial car state
-    kinematic_car = CarKinematicModel(x=-69.0, y=35.0, yaw=-2.2, velocity=0.0)
+    # Initialize car state to the first point of the raceline,
+    # with yaw calculated from the heading at the closest available segment.
+    try:
+        x0 = float(raceline_points[0, 0])
+        y0 = float(raceline_points[0, 1])
+    except (IndexError, KeyError, TypeError, ValueError):
+        raise RuntimeError("Failed to load initial car position from raceline array.")
+
+    if raceline_points.shape[0] > 1:
+        try:
+            dx = float(raceline_points[1, 0]) - float(raceline_points[0, 0])
+            dy = float(raceline_points[1, 1]) - float(raceline_points[0, 1])
+            yaw0 = np.arctan2(dy, dx)
+        except Exception as e:
+            yaw0 = 0.0
+    else:
+        yaw0 = 0.0
+ 
+    kinematic_car = CarKinematicModel(x=x0, y=y0, yaw=yaw0, velocity=0.0)
     
     # Controllers
-    pid = PIDController(kp=15.0, ki=0.1, kd=1.5)
+    pid = PIDController(kp=18.0, ki=0.25, kd=1.0)
     mpc_controller = MPCController()
     n_pred = mpc_controller.N + 1
 
     # Run simulation
-    animate_simulation(kinematic_car, raceline, pid, mpc_controller, dt=0.01, N_pred=n_pred)
+    animate_simulation(kinematic_car, raceline, pid, mpc_controller, dt=0.01, N_pred=n_pred, render_steps=5)
 
 
 # Run the main function

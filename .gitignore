@@ -1,4 +1,9 @@
-c_generated_code/
+c_generated_code*/
 __pycache__/
 acados_ocp.json
 *.pyc
+runs/
+*.pt
+*.npy
+
+*.bak
