@@ -13,7 +13,8 @@ ROOT/STOP halts between stages; only processes this script started are ever stop
   S2 tests      evaluate.py on every run's best.pt, the anchor and the May-19 policy: knob-8 profile and any held-out
                 profiles in data/profiles/heldout_*.csv, dSPACE and car sensor chains. coverage.py on the training laps.
   S3 export     export.py on every best.pt (policy.bin + golden set + C++ parity check); failed parity = left out.
-  S4 dSPACE     make_retrain_plan.py on the exports, then overnight.py on the generated plan (blocking).
+  S4 dSPACE     make_retrain_plan.py on the exports, the retrain compose up, then overnight.py on the generated
+                plan (blocking).
   S5 report     report.py: tables and figures into ROOT/report/.
 
 ROOT is /media/hjardali/IU12/wmpc_retrain/<tag>/.
@@ -201,6 +202,15 @@ class Night:
         if rc != 0:
             self.mark("S4", False, {"make_plan_rc": rc})
             return False
+        # overnight.py starts the stack processes before its first block, so the compose must already be up
+        compose = bridge.STACK_DIR / "utils/dspace_sim/single_car/docker-compose-1car-PP-retrain.yml"
+        self.run(["docker", "compose", "-f", compose, "up", "-d"], self.root / "compose_up.log")
+        for _ in range(100):
+            r = subprocess.run(["docker", "inspect", "-f", "{{.State.Health.Status}}", "iu_autonomous_stack"],
+                               capture_output=True, text=True)
+            if r.stdout.strip() == "healthy" or self.a.dry_run:
+                break
+            time.sleep(3)
         rc = self.run([sys.executable, EXP_DIR / "overnight.py", "--plan", EXP_DIR / f"overnight_plan_{self.a.tag}.yaml"],
                       self.root / "dspace_supervisor.log", cwd=EXP_DIR)
         self.mark("S4", rc == 0, {"overnight_rc": rc})
