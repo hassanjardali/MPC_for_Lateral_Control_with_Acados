@@ -7,3 +7,5 @@ runs/
 *.npy
 
 *.bak
+
+wmpc_retrain/solver_cache/

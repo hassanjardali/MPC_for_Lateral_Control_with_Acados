@@ -1,0 +1,185 @@
+{
+ "store": "/media/hjardali/IU12/wmpc_retrain/dspace",
+ "sensors": {
+  "hold_ticks": 1,
+  "yaw_rate_scale": 1.0,
+  "vy_measured": false,
+  "heading_lead": 1.0,
+  "loc_ref_x": 2.0
+ },
+ "plant": {
+  "m": 766.0,
+  "Iz": 800.0,
+  "lf": 1.6785,
+  "lr": 1.2635,
+  "trail": 0.0644,
+  "scale_f": 0.97,
+  "scale_r": 0.88,
+  "kscale_f": 0.6063686306846213,
+  "kscale_r": 0.95,
+  "toe_f": 0.000349,
+  "toe_r": 0.003211,
+  "load": [
+   3181.0,
+   4322.0,
+   0.543,
+   1.293,
+   113.3,
+   102.0,
+   115.6
+  ],
+  "steer_ratio_factor": 1.074349746814949,
+  "act_delay_s": 0.09,
+  "act_tau_s": 0.0,
+  "act_rate_max": 10.0,
+  "act_stop": 0.267617152,
+  "substeps": 5,
+  "sources": {
+   "vehicle": "ASM_Traffic vehicle parameters read over XIL 2026-10-29 (iulart-research utils/scripts/pp_tracking/asm_xil); values as in envelope_learner/sim/pp_lateral_tuning_q2.yaml pacejka_vehicle",
+   "tyre_scales_toe_trail": "pp_lateral_tuning_q2.yaml pacejka_tyre (axle calibration vs sim corners)",
+   "load": "pp_lateral_tuning_q2.yaml tyre_load_model (fit of ASM wheel loads)",
+   "steer_ratio_factor": "calibrate/steady.py: steady steering law of 6 dSPACE anchor laps, c_L 0.9367, c_ay 0.9904 deg/g (stack units)",
+   "actuator": "calibrate C1 (2026-11-02): delta_meas = delta_cmd delayed 90 ms (rms 9.7e-4 rad on 6 anchor laps), gain 1.007, no lag; rate limit not reached on anchor laps (p99.9 0.5-0.9 rad/s), left non-binding",
+   "kscale_f": "calibrate/steady.py: steady steering law of 6 dSPACE anchor laps, c_L 0.9367, c_ay 0.9904 deg/g (stack units)"
+  }
+ },
+ "n_anchor_laps": 6,
+ "C1": {
+  "delay_s": 0.09,
+  "plant_delay_s": 0.09
+ },
+ "C4": {
+  "dspace_n_rms_mean": 0.23021896972946343,
+  "dspace_n_rms_sd": 0.004149874313134524,
+  "trainer_n_rms": 0.21527942969711164,
+  "n_s_corr": 0.9637279191636207,
+  "trainer_n_max": 0.8987248863165047,
+  "dspace_rate_rms": 0.023066810005264254,
+  "trainer_rate_rms": 0.021565427601584117,
+  "trainer_solver_fail": 0,
+  "trainer_status": "lap",
+  "trainer_bins": {
+   "n_rms_v0_20": 0.6983721751118891,
+   "n_rms_v0_20_ticks": 821,
+   "n_rms_v20_30": 0.21298061336684015,
+   "n_rms_v20_30_ticks": 7388,
+   "n_rms_v30_40": 0.10325818783894448,
+   "n_rms_v30_40_ticks": 5679,
+   "n_rms_v40_99": 0.04947852941491636,
+   "n_rms_v40_99_ticks": 3473
+  },
+  "checks": {
+   "n_rms_within_15pct": true,
+   "n_s_corr_ge_0.7": true,
+   "n_max_le_1.9": true,
+   "rate_within_25pct": true,
+   "no_solver_fail": true
+  },
+  "pass": true
+ },
+ "C5": {
+  "rows": [
+   {
+    "row": "high_damping_lam1",
+    "dspace_n_rms": 0.4100375632222036,
+    "dspace_runs": 1,
+    "dspace_ok": 1,
+    "trainer_n_rms": 0.3619849371161475,
+    "trainer_status": "lap"
+   },
+   {
+    "row": "high_damping_lam2",
+    "dspace_n_rms": null,
+    "dspace_runs": 1,
+    "dspace_ok": 0,
+    "trainer_n_rms": 0.8564754749184148,
+    "trainer_status": "lap"
+   },
+   {
+    "row": "high_gain_lam1",
+    "dspace_n_rms": 0.2305090082733993,
+    "dspace_runs": 1,
+    "dspace_ok": 1,
+    "trainer_n_rms": 0.22543862070071613,
+    "trainer_status": "lap"
+   },
+   {
+    "row": "high_gain_lam2",
+    "dspace_n_rms": 0.23318158051513066,
+    "dspace_runs": 1,
+    "dspace_ok": 1,
+    "trainer_n_rms": 0.23758499776181852,
+    "trainer_status": "lap"
+   },
+   {
+    "row": "low_damping_lam1",
+    "dspace_n_rms": 0.1394135633582353,
+    "dspace_runs": 1,
+    "dspace_ok": 1,
+    "trainer_n_rms": 0.13414463327870108,
+    "trainer_status": "lap"
+   },
+   {
+    "row": "low_damping_lam2",
+    "dspace_n_rms": 0.09425724363365544,
+    "dspace_runs": 1,
+    "dspace_ok": 1,
+    "trainer_n_rms": 0.09551025967809566,
+    "trainer_status": "lap"
+   },
+   {
+    "row": "low_gain_lam1",
+    "dspace_n_rms": 0.25499804319678976,
+    "dspace_runs": 1,
+    "dspace_ok": 1,
+    "trainer_n_rms": 0.2429000554788434,
+    "trainer_status": "lap"
+   },
+   {
+    "row": "low_gain_lam2",
+    "dspace_n_rms": 0.29797224219542995,
+    "dspace_runs": 1,
+    "dspace_ok": 1,
+    "trainer_n_rms": 0.3010007240331007,
+    "trainer_status": "lap"
+   },
+   {
+    "row": "policy_lam0.00",
+    "dspace_n_rms": 0.2288529301905105,
+    "dspace_runs": 2,
+    "dspace_ok": 2,
+    "trainer_n_rms": 0.21529720907221395,
+    "trainer_status": "lap"
+   },
+   {
+    "row": "policy_lam0.50",
+    "dspace_n_rms": 0.20353255420596209,
+    "dspace_runs": 2,
+    "dspace_ok": 2,
+    "trainer_n_rms": 0.1891043444766617,
+    "trainer_status": "lap"
+   },
+   {
+    "row": "policy_lam1.00",
+    "dspace_n_rms": 0.18249012040763557,
+    "dspace_runs": 2,
+    "dspace_ok": 2,
+    "trainer_n_rms": 0.17034655872426036,
+    "trainer_status": "lap"
+   },
+   {
+    "row": "policy_lam2.00",
+    "dspace_n_rms": 0.16079483936054245,
+    "dspace_runs": 2,
+    "dspace_ok": 2,
+    "trainer_n_rms": 0.14821134145914217,
+    "trainer_status": "lap"
+   }
+  ],
+  "spearman": 1.0,
+  "n_rows": 11,
+  "lambda_sign_agrees": true,
+  "pass": true
+ },
+ "pass": true
+}

@@ -1,0 +1,36 @@
+{
+ "m": 766.0,
+ "Iz": 800.0,
+ "lf": 1.6785,
+ "lr": 1.2635,
+ "trail": 0.0644,
+ "scale_f": 0.97,
+ "scale_r": 0.88,
+ "kscale_f": 0.6063686306846213,
+ "kscale_r": 0.95,
+ "toe_f": 0.000349,
+ "toe_r": 0.003211,
+ "load": [
+  3181.0,
+  4322.0,
+  0.543,
+  1.293,
+  113.3,
+  102.0,
+  115.6
+ ],
+ "steer_ratio_factor": 1.074349746814949,
+ "act_delay_s": 0.09,
+ "act_tau_s": 0.0,
+ "act_rate_max": 10.0,
+ "act_stop": 0.267617152,
+ "substeps": 5,
+ "sources": {
+  "vehicle": "ASM_Traffic vehicle parameters read over XIL 2026-10-29 (iulart-research utils/scripts/pp_tracking/asm_xil); values as in envelope_learner/sim/pp_lateral_tuning_q2.yaml pacejka_vehicle",
+  "tyre_scales_toe_trail": "pp_lateral_tuning_q2.yaml pacejka_tyre (axle calibration vs sim corners)",
+  "load": "pp_lateral_tuning_q2.yaml tyre_load_model (fit of ASM wheel loads)",
+  "steer_ratio_factor": "calibrate/steady.py: steady steering law of 6 dSPACE anchor laps, c_L 0.9367, c_ay 0.9904 deg/g (stack units)",
+  "actuator": "calibrate C1 (2026-11-02): delta_meas = delta_cmd delayed 90 ms (rms 9.7e-4 rad on 6 anchor laps), gain 1.007, no lag; rate limit not reached on anchor laps (p99.9 0.5-0.9 rad/s), left non-binding",
+  "kscale_f": "calibrate/steady.py: steady steering law of 6 dSPACE anchor laps, c_L 0.9367, c_ay 0.9904 deg/g (stack units)"
+ }
+}
