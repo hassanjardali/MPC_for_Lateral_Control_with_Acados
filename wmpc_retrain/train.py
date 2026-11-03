@@ -120,7 +120,10 @@ def main():
     ap.add_argument("--c", type=float, default=1.0)
     ap.add_argument("--lam", type=float, default=1.0)
     ap.add_argument("--form", default="tanh", choices=["tanh", "clip"])
-    ap.add_argument("--beta-real", type=float, default=0.0)
+    ap.add_argument("--beta-real", type=float, default=0.0,
+                    help="weight of the realized-error term (0 = predicted-trajectory surrogate only)")
+    ap.add_argument("--alpha", default=None,
+                    help="loss weights n,psi,psidot,u (default the trainer's 12,400,5,0.4)")
     ap.add_argument("--max-hours", type=float, default=4.0)
     args = ap.parse_args()
 
@@ -136,6 +139,9 @@ def main():
     norm = json.load(open(args.obs_norm))
     tcfg = TrainCfg(lr=args.lr, episode_len=args.episode, reg=args.reg, c=args.c, lam=args.lam, form=args.form)
     lcfg = LossCfg(beta_real=args.beta_real)
+    if args.alpha:
+        an, ap_, apd, au = (float(x) for x in args.alpha.split(","))
+        lcfg = LossCfg(alpha_n=an, alpha_psi=ap_, alpha_psidot=apd, alpha_u=au, beta_real=args.beta_real)
     mask = ARM_MASKS[args.arm]
     policy = PolicyNet(mask)
     tuner = Tuner(policy, np.array(THETA_BASE), np.array(norm["mean"]), np.array(norm["std"]), tcfg, lcfg)
