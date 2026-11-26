@@ -3,8 +3,9 @@
     python3 -m wmpc_retrain.evaluate --runs RUN_DIR [RUN_DIR ...] --out OUT_DIR [--profiles P.csv ...]
                                      [--sensors dspace10 car] [--laps 2]
 
-For every policy (each run's best.pt), the anchor (lambda 0) and the May-19 PP bin at lambda 1, on every speed profile
-and sensor chain: `--laps` measured laps under the validation protocol (fixed start, no updates, no jitter). Writes
+For every policy (each run's best.pt), the anchor (lambda 0) and, for the weighted MPC, the May-19 PP bin at lambda 1,
+on every speed profile and sensor chain (`--controller stable`: the stable lateral MPC around its YAML weights; the
+runs must have been trained on it): `--laps` measured laps under the validation protocol (fixed start, no updates, no jitter). Writes
 OUT_DIR/eval.csv (one row per policy x profile x sensors, with n_rms per speed bin, steering-rate RMS, clip fraction,
 and the time spent near (|g| >= 0.95 c) and at (|g| >= 0.999 c) the box edge) and OUT_DIR/eval_ticks/ (per-tick logs).
 """
@@ -18,12 +19,11 @@ import numpy as np
 import pandas as pd
 import torch
 
-from . import bridge
 from .plant import PlantParams
 from .policy import PolicyNet
 from .sim import Loop, lap_metrics, anchor_theta_fn
 from .track import Track, Profile
-from .train import THETA_BASE, RACELINE, VAL_START_S_BACK, sensor_preset
+from .train import RACELINE, VAL_START_S_BACK, sensor_preset, controller_context
 from .tuner import Tuner, TrainCfg, LossCfg
 from .calibrate.gates import old_policy_fn
 
@@ -50,20 +50,21 @@ def main():
     ap.add_argument("--laps", type=int, default=2)
     ap.add_argument("--no-baselines", action="store_true")
     ap.add_argument("--no-runs", action="store_true", help="evaluate only the anchor and the May-19 policy")
+    ap.add_argument("--controller", default="wmpc", choices=["wmpc", "stable"])
     a = ap.parse_args()
     out = Path(a.out)
     (out / "eval_ticks").mkdir(parents=True, exist_ok=True)
-    nom, _, _ = bridge.solvers()
-    _, pre = bridge.import_stack()
-    cprm = pre.ControllerParams.from_yaml(str(bridge.STACK_YAML))
-    track = Track(str(bridge.STACK_DIR / RACELINE))
+    cc = controller_context(a.controller, 1.0)
+    nom, pre, cprm, ctrl = cc["nom"], cc["pre"], cc["cprm"], cc["ctrl"]
+    track = Track(str(cc["stack_dir"] / RACELINE))
     plant = PlantParams.from_json(a.plant)
-    tb = np.asarray(THETA_BASE)
+    tb = np.asarray(cc["theta_base"])
 
     subjects = []
     if not a.no_baselines:
-        subjects.append(("anchor", "lam0", anchor_theta_fn(tb), {"c": 1.0}))
-        subjects.append(("may19_pp", "lam1", old_policy_fn(1.0), {"c": 1.0}))
+        subjects.append(("anchor", "lam0", anchor_theta_fn(tb, cc["lo"], cc["hi"]), {"c": 1.0}))
+        if a.controller == "wmpc":
+            subjects.append(("may19_pp", "lam1", old_policy_fn(1.0), {"c": 1.0}))
     for r in a.runs:
         ckp = Path(r) / "best.pt"
         if not ckp.exists():
@@ -77,7 +78,7 @@ def main():
     for prof_path in a.profiles:
         prof = Profile.from_csv(prof_path)
         for sname in a.sensors:
-            loop = Loop(track, plant, nom, pre, cprm, tb, sensors=sensor_preset(sname))
+            loop = Loop(track, plant, nom, pre, cprm, tb, sensors=sensor_preset(sname), ctrl=ctrl)
             loop.set_profile(prof)
             for name, tag, fn, tc in subjects:
                 loop.place(track.length - VAL_START_S_BACK)

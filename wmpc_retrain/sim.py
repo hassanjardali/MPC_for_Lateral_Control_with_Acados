@@ -1,9 +1,11 @@
-"""wmpc_retrain/sim.py -- the closed loop: planner model -> deployed wMPC -> ASM plant, one 10 ms tick at a time.
+"""wmpc_retrain/sim.py -- the closed loop: planner model -> deployed lateral MPC -> ASM plant, one 10 ms tick at a time.
 
-Each tick: project the car on the raceline, build the planner's local path, assemble x0 / stage parameters / the
-observation with the stack's own code (wmpc_preproc), choose theta (anchor, policy, or a fixed vector), solve the
-deployed OCP once (SQP-RTI, as the car), integrate the command as the car does (current_delta += u0 * Tf/N), and
-advance the plant. A speed loop makes the car follow the published speed.
+Each tick: project the car on the raceline, build the planner's local path, assemble x0 / the horizon sweep / the
+observation with the stack's own code (wmpc_preproc), choose theta (anchor, policy, or a fixed vector), load the
+deployed OCP through the controller object (WmpcController: weights in p_global; stable.StableController: weights in
+the stage parameters, with the stable controller's references), solve it once (SQP-RTI, as the car), integrate the
+command as the car does (current_delta += u0 * Tf/N), and advance the plant. A speed loop makes the car follow the
+published speed.
 
 `Loop.run_lap` drives from the current state to the next start/finish crossing and returns the lap's metrics and its
 per-tick log. Metrics follow utils/scripts/wmpc_experiments/metrics.py (n_rms over MPC ticks, the controller's n).
@@ -98,12 +100,51 @@ class SensorModel:
         return dict(self.__dict__)
 
 
+class WmpcController:
+    """The weighted MPC's per-tick solver loading: stage parameters as wmpc_preproc builds them, theta in p_global."""
+
+    kind = "wmpc"
+
+    def __init__(self, nominal):
+        """Args:
+            nominal: the weighted MPC's nominal solver.
+        """
+        self.nominal = nominal
+
+    def load_nominal(self, hz, theta: np.ndarray):
+        """Writes x0, the stage parameters and theta into the nominal solver.
+
+        Args:
+            hz: the tick's wmpc_preproc.Horizon.
+            theta: (7,) weights (p_global).
+        """
+        nom = self.nominal
+        nom.set(0, "lbx", hz.x0)
+        nom.set(0, "ubx", hz.x0)
+        nom.set_flat("p", hz.p.ravel())
+        nom.set_p_global_and_precompute_dependencies(theta)
+
+    def seed_sensitivity(self, sens, hz, theta: np.ndarray):
+        """Seeds the sensitivity solver with the nominal iterate, x0, the shared stage parameters and theta.
+
+        Args:
+            sens: the sensitivity solver (same parameter layout as the nominal).
+            hz: the tick's Horizon.
+            theta: the weights of the nominal solve.
+        """
+        for f in ("x", "u", "pi", "p"):
+            sens.set_flat(f, self.nominal.get_flat(f))
+        sens.set(0, "lbx", hz.x0)
+        sens.set(0, "ubx", hz.x0)
+        sens.set_p_global_and_precompute_dependencies(theta)
+
+
 class Loop:
     """One car on one track with one controller instance."""
 
     def __init__(self, track: Track, plant_prm: PlantParams, nominal, pre, cprm, theta_base: np.ndarray,
                  speed: Optional[SpeedLoop] = None, clamp_delta_cmd: bool = False,
-                 sensors: Optional["SensorModel"] = None):
+                 sensors: Optional["SensorModel"] = None, ctrl=None):
         """Args:
             track: raceline.
             plant_prm: plant constants.
@@ -114,9 +155,11 @@ class Loop:
             speed: speed loop (default SpeedLoop()).
             clamp_delta_cmd: clamp the integrated command at the actuator stop (the windup fix flag).
             sensors: the measurement chain between the plant and the controller (default SensorModel.car()).
+            ctrl: the controller's solver loading (load_nominal); default WmpcController(nominal).
         """
         self.sens = sensors or SensorModel.car()
         self.track, self.nominal, self.pre, self.cprm = track, nominal, pre, cprm
+        self.ctrl = ctrl or WmpcController(nominal)
         self.plant = AsmBicycle(plant_prm)
         self.theta_base = np.asarray(theta_base, float)
         self.speed = speed or SpeedLoop()
@@ -206,10 +249,7 @@ class Loop:
             hz = pre.build_horizon(path, st, self.delta_cmd, self.kappa_prev, prm)
             theta, cmask, g = theta_fn(hz.obs)
             nom = self.nominal
-            nom.set(0, "lbx", hz.x0)
-            nom.set(0, "ubx", hz.x0)
-            nom.set_flat("p", hz.p.ravel())
-            nom.set_p_global_and_precompute_dependencies(theta)
+            self.ctrl.load_nominal(hz, theta)
             status = nom.solve()
             u0 = 0.0
             if status == 0:
@@ -239,18 +279,34 @@ class Loop:
         return "timeout", (pd.DataFrame(rows, columns=LOG_COLS) if record else None)
 
 
-def anchor_theta_fn(theta_base: np.ndarray) -> Callable:
-    """Returns: a theta_fn that always answers theta_base (lambda = 0)."""
-    tb = np.clip(np.asarray(theta_base, float), 0.1, 40.0)
+def anchor_theta_fn(theta_base: np.ndarray, lo=0.1, hi=40.0) -> Callable:
+    """A theta_fn that always answers theta_base (lambda = 0).
+
+    Args:
+        theta_base: (7,) anchor weights.
+        lo, hi: clip bounds (scalars or (7,)); the defaults are the weighted MPC's, the stable controller passes its
+            own (theta_base * exp(-+c)), which leave the anchor untouched.
+    Returns:
+        obs -> (theta, clip mask 0, g = 0).
+    """
+    tb = np.clip(np.asarray(theta_base, float), lo, hi)
     z = np.zeros(7)
     return lambda obs: (tb, 0, z)
 
 
-def fixed_theta_fn(theta: np.ndarray, theta_base: np.ndarray) -> Callable:
-    """Returns: a theta_fn answering a fixed (clipped) theta, with g = ln(theta / theta_base)."""
+def fixed_theta_fn(theta: np.ndarray, theta_base: np.ndarray, lo=0.1, hi=40.0) -> Callable:
+    """A theta_fn answering a fixed (clipped) theta, with g = ln(theta / theta_base).
+
+    Args:
+        theta: (7,) weights.
+        theta_base: (7,) anchor weights.
+        lo, hi: clip bounds (scalars or (7,)); defaults are the weighted MPC's.
+    Returns:
+        obs -> (theta clipped, clip mask, g).
+    """
     th_u = np.asarray(theta, float)
-    th = np.clip(th_u, 0.1, 40.0)
+    th = np.clip(th_u, lo, hi)
     from .policy import clip_mask
     g = np.log(th / np.asarray(theta_base, float))
-    m = clip_mask(th_u)
+    m = clip_mask(th_u, np.broadcast_to(lo, 7), np.broadcast_to(hi, 7))
     return lambda obs: (th, m, g)

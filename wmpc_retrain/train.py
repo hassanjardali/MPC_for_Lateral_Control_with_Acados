@@ -1,6 +1,11 @@
 """wmpc_retrain/train.py -- train one weight policy (one arm, one seed) on the calibrated plant.
 
-    python3 -m wmpc_retrain.train --arm full --seed 0 --out RUN_DIR [options]
+    python3 -m wmpc_retrain.train --arm full --seed 0 --out RUN_DIR [--controller wmpc|stable] [options]
+
+`--controller wmpc` (default) trains around the weighted MPC's May-19 anchor (THETA_BASE), weights in p_global,
+clipped to [0.1, 40]. `--controller stable` trains around the stable lateral MPC's YAML weights (stable.STABLE_YAML,
+the W1 tuned set of the per-corner framework) on the production stable OCP (stable.py), with the clip at
+theta_base * exp(+-1.0001 c), which the anchored map never reaches -- the trust-factor hook on the car clips there too.
 
 Protocol (identical for every arm; only the input mask differs):
   * curriculum: one lap at each speed cap of --curriculum [m/s], then the full published profile;
@@ -37,8 +42,9 @@ import torch
 
 from . import bridge
 from .plant import PlantParams
-from .policy import PolicyNet, ARM_MASKS
-from .sim import Loop, SensorModel, lap_metrics, anchor_theta_fn
+from . import stable
+from .policy import PolicyNet, ARM_MASKS, THETA_LO, THETA_HI
+from .sim import Loop, SensorModel, WmpcController, lap_metrics, anchor_theta_fn
 from .track import Track, Profile
 from .tuner import Tuner, TrainCfg, LossCfg
 
@@ -60,15 +66,53 @@ def sensor_preset(name: str) -> SensorModel:
     raise ValueError(name)
 
 
+DEFAULT_PROFILE = {"wmpc": HERE / "data/profiles/knob8_dspace10.csv",
+                   "stable": HERE / "data/profiles/w1_r3base_cap45.csv"}
+
+
+def controller_context(kind: str, c: float) -> dict:
+    """Solvers and constants of one controller.
+
+    Args:
+        kind: "wmpc" or "stable".
+        c: box half width of the policy (log units); sets the stable clip.
+    Returns:
+        dict: nom, sens, sinfo (solver cache), pre (wmpc_preproc), cprm (ControllerParams of the controller's YAML),
+        ctrl (solver loading object), theta_base (7,), lo / hi (7,) clip bounds, yaml (path), provenance (dict),
+        stack_dir (the stack checkout the controller and the raceline come from).
+    """
+    if kind == "wmpc":
+        _, pre = bridge.import_stack()
+        nom, sens, sinfo = bridge.solvers()
+        return {"nom": nom, "sens": sens, "sinfo": sinfo, "pre": pre,
+                "cprm": pre.ControllerParams.from_yaml(str(bridge.STACK_YAML)), "ctrl": WmpcController(nom),
+                "theta_base": np.array(THETA_BASE), "lo": THETA_LO.copy(), "hi": THETA_HI.copy(),
+                "yaml": str(bridge.STACK_YAML), "provenance": bridge.provenance(), "stack_dir": bridge.STACK_DIR}
+    if kind == "stable":
+        pre = stable.import_preproc()
+        nom, sens, sinfo = stable.solvers()
+        cprm = pre.ControllerParams.from_yaml(str(stable.STABLE_YAML))
+        sp = stable.StableParams.from_yaml(str(stable.STABLE_YAML))
+        tb = np.array(sp.theta_yaml)
+        return {"nom": nom, "sens": sens, "sinfo": sinfo, "pre": pre, "cprm": cprm,
+                "ctrl": stable.StableController(nom, pre, cprm, sp), "theta_base": tb,
+                "lo": tb * np.exp(-1.0001 * c), "hi": tb * np.exp(1.0001 * c), "yaml": str(stable.STABLE_YAML),
+                "provenance": stable.provenance(), "stable_params": sp.to_dict(), "stack_dir": stable.STACK_DIR}
+    raise ValueError(kind)
+
+
 def build_context(args):
-    """Solvers, controller constants, track, profile, plant, sensors (shared by train and eval)."""
-    nom, sens, sinfo = bridge.solvers()
-    _, pre = bridge.import_stack()
-    cprm = pre.ControllerParams.from_yaml(str(bridge.STACK_YAML))
-    track = Track(str(bridge.STACK_DIR / RACELINE))
+    """Controller context, track, profile, plant (shared by train and eval).
+
+    Returns:
+        (controller context dict, track, profile, plant)
+    """
+    cc = controller_context(args.controller, args.c)
+    track = Track(str(cc["stack_dir"] / RACELINE))
+    args.profile = args.profile or str(DEFAULT_PROFILE[args.controller])
     profile = Profile.from_csv(args.profile)
     plant = PlantParams.from_json(args.plant)
-    return nom, sens, sinfo, pre, cprm, track, profile, plant
+    return cc, track, profile, plant
 
 
 def validate(loop: Loop, profile: Profile, theta_fn, lam_label: str, record_loss: bool, nom, lcfg: LossCfg):
@@ -105,7 +149,8 @@ def main():
     ap.add_argument("--laps", type=int, default=40)
     ap.add_argument("--val-every", type=int, default=2)
     ap.add_argument("--plant", default=str(HERE / "data/plant_params.json"))
-    ap.add_argument("--profile", default=str(HERE / "data/profiles/knob8_dspace10.csv"))
+    ap.add_argument("--controller", default="wmpc", choices=["wmpc", "stable"])
+    ap.add_argument("--profile", default=None, help="speed profile CSV (default per controller: DEFAULT_PROFILE)")
     ap.add_argument("--obs-norm", default=str(HERE / "data/obs_norm.json"))
     ap.add_argument("--sensors", default="dspace10", choices=["dspace10", "dspace_campaign", "car"])
     ap.add_argument("--curriculum", default="12.0,15.6,24.6,31.3,38.0,44.7,49.2",
@@ -134,35 +179,39 @@ def main():
     torch.set_num_threads(1)
     rng = np.random.default_rng(args.seed)
 
-    nom, sens, sinfo, pre, cprm, track, profile, plant_base = build_context(args)
+    cc, track, profile, plant_base = build_context(args)
+    nom, sens, sinfo, pre, cprm, ctrl = cc["nom"], cc["sens"], cc["sinfo"], cc["pre"], cc["cprm"], cc["ctrl"]
+    theta_base = [float(x) for x in cc["theta_base"]]
     sensors = sensor_preset(args.sensors)
     norm = json.load(open(args.obs_norm))
-    tcfg = TrainCfg(lr=args.lr, episode_len=args.episode, reg=args.reg, c=args.c, lam=args.lam, form=args.form)
+    tcfg = TrainCfg(lr=args.lr, episode_len=args.episode, reg=args.reg, c=args.c, lam=args.lam, form=args.form,
+                    theta_lo=[float(x) for x in cc["lo"]], theta_hi=[float(x) for x in cc["hi"]])
     lcfg = LossCfg(beta_real=args.beta_real)
     if args.alpha:
         an, ap_, apd, au = (float(x) for x in args.alpha.split(","))
         lcfg = LossCfg(alpha_n=an, alpha_psi=ap_, alpha_psidot=apd, alpha_u=au, beta_real=args.beta_real)
     mask = ARM_MASKS[args.arm]
     policy = PolicyNet(mask)
-    tuner = Tuner(policy, np.array(THETA_BASE), np.array(norm["mean"]), np.array(norm["std"]), tcfg, lcfg)
+    tuner = Tuner(policy, np.array(theta_base), np.array(norm["mean"]), np.array(norm["std"]), tcfg, lcfg)
     caps = [float(x) for x in args.curriculum.split(",") if x.strip()]
     jv = [float(x) for x in args.jitter_v.split(",")]
 
     manifest = {
         "started": time.strftime("%Y-%m-%d %H:%M:%S %Z"), "host": platform.node(), "argv": sys.argv,
-        "args": vars(args), "arm": args.arm, "mask": mask.tolist(), "theta_base": THETA_BASE,
+        "args": vars(args), "arm": args.arm, "mask": mask.tolist(), "theta_base": theta_base,
+        "controller_kind": args.controller, "controller_yaml": cc["yaml"], "stable_params": cc.get("stable_params"),
         "train_cfg": tcfg.to_dict(), "loss_cfg": lcfg.to_dict(), "obs_norm": norm,
         "plant": plant_base.to_dict(), "sensors": sensors.to_dict(), "controller": cprm.to_dict(),
-        "raceline": str(bridge.STACK_DIR / RACELINE), "profile": args.profile, "solver": sinfo,
-        "stack": bridge.provenance(), "trainer_git": bridge.git_state(HERE.parent),
+        "raceline": str(cc["stack_dir"] / RACELINE), "profile": args.profile, "solver": sinfo,
+        "stack": cc["provenance"], "trainer_git": bridge.git_state(HERE.parent),
         "torch": torch.__version__, "numpy": np.__version__,
         "protocol": {"start_s": START_S, "val_start_s_back": VAL_START_S_BACK, "curriculum_caps_mps": caps,
                      "jitter_v": jv, "jitter_tyre": args.jitter_tyre, "jitter_n_m": args.jitter_n},
     }
     (out / "manifest.json").write_text(json.dumps(manifest, indent=1, default=str))
 
-    val_loop = Loop(track, plant_base, nom, pre, cprm, np.array(THETA_BASE), sensors=sensors)
-    train_loop = Loop(track, plant_base, nom, pre, cprm, np.array(THETA_BASE), sensors=sensors)
+    val_loop = Loop(track, plant_base, nom, pre, cprm, np.array(theta_base), sensors=sensors, ctrl=ctrl)
+    train_loop = Loop(track, plant_base, nom, pre, cprm, np.array(theta_base), sensors=sensors, ctrl=ctrl)
     theta_train = lambda obs: tuner.theta(obs)[:3]
 
     val_rows, upd_rows, lap_rows = [], [], []
@@ -176,8 +225,8 @@ def main():
         val_rows.append(m)
         pd.DataFrame(val_rows).to_csv(out / "val_curve.csv", index=False)
         torch.save({"state_dict": policy.state_dict(), "lap": lap, "arm": args.arm, "mask": mask.tolist(),
-                    "theta_base": THETA_BASE, "obs_norm": norm, "train_cfg": tcfg.to_dict(),
-                    "val_n_rms": m.get("n_rms")}, out / "ckpt" / f"lap_{lap:03d}.pt")
+                    "theta_base": theta_base, "obs_norm": norm, "train_cfg": tcfg.to_dict(),
+                    "controller": args.controller, "val_n_rms": m.get("n_rms")}, out / "ckpt" / f"lap_{lap:03d}.pt")
         if d is not None:
             d.to_csv(out / "laps" / f"val_{lap:03d}.csv.gz", index=False)
         nr = m.get("n_rms", np.inf) if st == "lap" else np.inf
@@ -198,8 +247,8 @@ def main():
     train_loop.place(START_S, lateral=float(rng.uniform(-args.jitter_n, args.jitter_n)))
 
     def hook(hz, theta, odo):
-        if tuner.sensitivity(nom, sens, hz.x0, theta, hz.obs, hz.s_pred, odo):
-            pass
+        tuner.sensitivity(nom, sens, hz.x0, theta, hz.obs, hz.s_pred, odo,
+                          seed=lambda: ctrl.seed_sensitivity(sens, hz, theta))
         tuner.observe(hz.x0, odo)
         u = tuner.maybe_update()
         if u is not None:
@@ -260,7 +309,7 @@ def main():
                 break
     if lap % args.val_every != 0:
         do_val(lap)
-    summary = {"arm": args.arm, "seed": args.seed, "laps_trained": lap, "best_val_n_rms": best[0],
+    summary = {"arm": args.arm, "seed": args.seed, "controller": args.controller, "laps_trained": lap, "best_val_n_rms": best[0],
                "best_lap": best[1], "lap0_val_n_rms": nr0, "updates": tuner.n_updates,
                "wall_min": (time.time() - t_start) / 60}
     (out / "summary.json").write_text(json.dumps(summary, indent=1))

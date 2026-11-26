@@ -1,9 +1,11 @@
 """wmpc_retrain/bridge.py -- the deployed wMPC, imported from the stack worktree, as the trainer's controller.
 
 The trainer must solve exactly the OCP the car solves. This module imports `generate_wmpc.py` (the OCP) and
-`wmpc_preproc.py` (the per-tick input assembly) from a pinned stack worktree, builds the nominal and the sensitivity
-solver once into a cache keyed by the generator's sha256, and loads them without rebuilding in every worker process.
-It also reports the provenance (paths, sha256, git commit, dirty flag) every run manifest records.
+`wmpc_preproc.py` (the per-tick input assembly) from a pinned stack worktree (`WMPC_STACK`, default
+~/repos/iulart-wmpc), builds the nominal and the sensitivity solver once into a cache keyed by the generator's sha256,
+and loads them without rebuilding in every worker process. Nothing is written into a stack checkout: imports run with
+bytecode writing off, and solvers are generated only into the cache. It also reports the provenance (paths, sha256,
+git commit, dirty flag) every run manifest records. The stable controller (stable.py) reads its own checkout.
 """
 from __future__ import annotations
 
@@ -43,19 +45,37 @@ def git_state(repo: Path) -> Dict:
             "dirty": bool(diff or untracked), "diff": diff, "untracked": untracked.splitlines()}
 
 
+def import_from(mpc_dir: Path, *names: str):
+    """Imports modules from a stack's controller/mpc directory without writing bytecode there.
+
+    Args:
+        mpc_dir: the stack's src/control/controller/include/controller/mpc.
+        names: module names.
+    Returns:
+        the modules, in order.
+    Raises:
+        RuntimeError: a module of that name was already imported from somewhere else.
+    """
+    if str(mpc_dir) not in sys.path:
+        sys.path.insert(0, str(mpc_dir))
+    keep, sys.dont_write_bytecode = sys.dont_write_bytecode, True     # no __pycache__ inside the stack checkout
+    try:
+        mods = [importlib.import_module(n) for n in names]
+    finally:
+        sys.dont_write_bytecode = keep
+    for mod in mods:
+        if Path(mod.__file__).resolve().parent != Path(mpc_dir).resolve():
+            raise RuntimeError(f"{mod.__name__} imported from {mod.__file__}, not from {mpc_dir}")
+    return mods
+
+
 def import_stack():
     """Imports the stack's generate_wmpc and wmpc_preproc modules from MPC_DIR.
 
     Returns:
         (generate_wmpc module, wmpc_preproc module).
     """
-    if str(MPC_DIR) not in sys.path:
-        sys.path.insert(0, str(MPC_DIR))
-    gw = importlib.import_module("generate_wmpc")
-    pre = importlib.import_module("wmpc_preproc")
-    for mod in (gw, pre):
-        if Path(mod.__file__).resolve().parent != MPC_DIR.resolve():
-            raise RuntimeError(f"{mod.__name__} imported from {mod.__file__}, not from the pinned {MPC_DIR}")
+    gw, pre = import_from(MPC_DIR, "generate_wmpc", "wmpc_preproc")
     return gw, pre
 
 

@@ -7,7 +7,9 @@ alone, the full arm a function of speed and the curvature preview. The exporter 
 
 theta = clip(theta_base * exp(lambda * g)), g = c * tanh(raw / c) (anchored) or clamp(raw, -c, c) (hard box, an
 ablation). The clip to [lo, hi] is applied in torch, so an entry pinned at a bound gets zero gradient -- the solver
-saw the clipped value, and the sensitivity at the clipped value says nothing about the unclipped one.
+saw the clipped value, and the sensitivity at the clipped value says nothing about the unclipped one. The weighted
+MPC clips every weight to [0.1, 40] (THETA_LO / THETA_HI); the stable controller's trust factor clips to
+theta_base * exp(+-c), which the anchored map never reaches, so callers pass their own bounds.
 """
 from __future__ import annotations
 
@@ -67,17 +69,35 @@ def squash(raw: torch.Tensor, c: float, form: str) -> torch.Tensor:
     raise ValueError(form)
 
 
-def theta_of(g: torch.Tensor, theta_base: torch.Tensor, lam: float) -> torch.Tensor:
-    """Returns: clip(theta_base * exp(lam * g), THETA_LO, THETA_HI), differentiable (zero gradient when clipped)."""
-    lo = torch.tensor(THETA_LO, dtype=g.dtype)
-    hi = torch.tensor(THETA_HI, dtype=g.dtype)
+def theta_of(g: torch.Tensor, theta_base: torch.Tensor, lam: float, lo=None, hi=None) -> torch.Tensor:
+    """Anchored weights, clipped.
+
+    Args:
+        g: (..., 7) log-offset.
+        theta_base: (7,) anchor weights.
+        lam: lambda.
+        lo, hi: (7,) clip bounds; None = THETA_LO / THETA_HI (the weighted MPC's).
+    Returns:
+        clip(theta_base * exp(lam * g), lo, hi), differentiable (zero gradient where clipped).
+    """
+    lo = torch.tensor(THETA_LO if lo is None else lo, dtype=g.dtype)
+    hi = torch.tensor(THETA_HI if hi is None else hi, dtype=g.dtype)
     return torch.clamp(theta_base * torch.exp(lam * g), lo, hi)
 
 
-def clip_mask(theta_unclipped: np.ndarray) -> int:
-    """Returns: bit i set where theta_unclipped[i] lies outside [THETA_LO, THETA_HI] (the controller's clip_mask)."""
+def clip_mask(theta_unclipped: np.ndarray, lo=None, hi=None) -> int:
+    """Clip flags of one weight vector.
+
+    Args:
+        theta_unclipped: (7,) weights before the clip.
+        lo, hi: (7,) clip bounds; None = THETA_LO / THETA_HI.
+    Returns:
+        bit i set where theta_unclipped[i] lies outside [lo_i, hi_i] (the controller's clip_mask).
+    """
+    lo = THETA_LO if lo is None else lo
+    hi = THETA_HI if hi is None else hi
     out = 0
     for i, t in enumerate(theta_unclipped):
-        if not (THETA_LO[i] <= t <= THETA_HI[i]):
+        if not (lo[i] <= t <= hi[i]):
             out |= 1 << i
     return out

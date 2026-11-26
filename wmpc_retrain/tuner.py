@@ -17,12 +17,12 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass, field, asdict
-from typing import Dict, List, Optional
+from typing import Callable, Dict, List, Optional
 
 import numpy as np
 import torch
 
-from .policy import PolicyNet, squash, theta_of, clip_mask
+from .policy import PolicyNet, squash, theta_of, clip_mask, THETA_LO, THETA_HI
 
 
 @dataclass
@@ -52,6 +52,8 @@ class TrainCfg:
     c: float = 1.0                # box half width, log units
     lam: float = 1.0              # training lambda
     form: str = "tanh"            # "tanh" (anchored) | "clip" (hard box ablation)
+    theta_lo: Optional[List[float]] = None   # (7,) clip bounds; None = policy.THETA_LO / THETA_HI (weighted MPC)
+    theta_hi: Optional[List[float]] = None
 
     def to_dict(self) -> Dict:
         return asdict(self)
@@ -68,6 +70,8 @@ class Tuner:
         self.obs_mean, self.obs_std = np.asarray(obs_mean, float), np.asarray(obs_std, float)
         self.opt = torch.optim.Adam(policy.parameters(), lr=tcfg.lr)
         self.alpha = np.array([lcfg.alpha_n, 0.0, lcfg.alpha_psi, lcfg.alpha_psidot, 0.0])
+        self.lo = np.asarray(THETA_LO if tcfg.theta_lo is None else tcfg.theta_lo, dtype=np.float64)
+        self.hi = np.asarray(THETA_HI if tcfg.theta_hi is None else tcfg.theta_hi, dtype=np.float64)
         self.pending: deque = deque()
         self.buffer: List[Dict] = []
         self.n_updates = 0
@@ -92,12 +96,12 @@ class Tuner:
             g = squash(raw, self.tcfg.c, self.tcfg.form)
         g_np = g.numpy().astype(np.float64)
         th_u = self.theta_base * np.exp(lam * g_np)
-        th = np.clip(th_u, 0.1, 40.0)
-        return th, clip_mask(th_u), g_np, raw.numpy().astype(np.float64)
+        th = np.clip(th_u, self.lo, self.hi)
+        return th, clip_mask(th_u, self.lo, self.hi), g_np, raw.numpy().astype(np.float64)
 
     # ── sensitivities ───────────────────────────────────────────────────────────────────
     def sensitivity(self, nominal, sens, x0: np.ndarray, theta: np.ndarray, obs: np.ndarray,
-                    s_pred: np.ndarray, odo: float) -> bool:
+                    s_pred: np.ndarray, odo: float, seed: Optional[Callable[[], None]] = None) -> bool:
         """Computes this tick's sensitivities and queues the entry.
 
         Args:
@@ -108,14 +112,19 @@ class Tuner:
             obs: raw observation of this tick.
             s_pred: (N+1,) stage stations along the local path [m].
             odo: the car's unwrapped distance along the raceline at this tick [m].
+            seed: loads the nominal iterate, x0, the stage parameters and theta into `sens` (the controller's
+                  seed_sensitivity); None = the weighted MPC's, whose two solvers share one parameter layout.
         Returns:
             True if the sensitivity solve succeeded (status 0 or 2); False drops the tick.
         """
-        for f in ("x", "u", "pi", "p"):
-            sens.set_flat(f, nominal.get_flat(f))
-        sens.set(0, "lbx", x0)
-        sens.set(0, "ubx", x0)
-        sens.set_p_global_and_precompute_dependencies(theta)
+        if seed is not None:
+            seed()
+        else:
+            for f in ("x", "u", "pi", "p"):
+                sens.set_flat(f, nominal.get_flat(f))
+            sens.set(0, "lbx", x0)
+            sens.set(0, "ubx", x0)
+            sens.set_p_global_and_precompute_dependencies(theta)
         sens.setup_qp_matrices_and_factorize()
         if sens.status not in (0, 2):
             return False
@@ -184,7 +193,7 @@ class Tuner:
         rho = torch.from_numpy(np.stack([e["rho"] for e in batch]).astype(np.float32))
         self.opt.zero_grad()
         raw = self.policy.forward_raw(x)
-        th = theta_of(squash(raw, self.tcfg.c, self.tcfg.form), self.theta_base_t, self.tcfg.lam)
+        th = theta_of(squash(raw, self.tcfg.c, self.tcfg.form), self.theta_base_t, self.tcfg.lam, self.lo, self.hi)
         data = (th * rho).sum(dim=1).mean()
         reg = self.tcfg.reg * raw.pow(2).sum(dim=1).mean()
         (data + reg).backward()
